@@ -13,7 +13,7 @@ from torchvision.utils import make_grid
 from torchvision.transforms import ToTensor
 from pytorch_lightning import seed_everything
 from diffusers import DiffusionPipeline, StableDiffusionPipeline
-
+from pathlib import Path
 
 torch.set_grad_enabled(False)
 
@@ -96,6 +96,91 @@ def parse_args():
     opt = parser.parse_args()
     return opt
 
+def detect_model_type(model_path):
+    """Detect the base model type from checkpoint or path"""
+    if os.path.exists(model_path):
+        path_str = str(model_path).lower()
+        if "xl" in path_str or "sdxl" in path_str:
+            return "stabilityai/stable-diffusion-xl-base-1.0"
+        elif "sd15" in path_str or "1-5" in path_str:
+            return "runwayml/stable-diffusion-v1-5"
+        else:
+            return "CompVis/stable-diffusion-v1-4"  # default
+    return model_path  # assume it's a HuggingFace model ID
+
+def load_model_smart(model_path, torch_dtype=torch.float16):
+    """Smart model loading with checkpoint support"""
+    
+    if os.path.exists(model_path):
+        checkpoint_dir = Path(model_path)
+        
+        # Check if it's a complete pipeline directory
+        if (checkpoint_dir / "model_index.json").exists():
+            # Complete pipeline, load normally
+            if detect_model_type(model_path) == "stabilityai/stable-diffusion-xl-base-1.0":
+                model = DiffusionPipeline.from_pretrained(
+                    model_path, 
+                    torch_dtype=torch_dtype, 
+                    use_safetensors=True
+                )
+                model.enable_xformers_memory_efficient_attention()
+                return model
+            else:
+                return StableDiffusionPipeline.from_pretrained(model_path, torch_dtype=torch_dtype)
+        
+        # Checkpoint directory - load base model + weights
+        else:
+            base_model = detect_model_type(model_path)
+            print(f"Loading base model: {base_model}")
+            print(f"Loading checkpoint from: {model_path}")
+            
+            if base_model == "stabilityai/stable-diffusion-xl-base-1.0":
+                pipeline = DiffusionPipeline.from_pretrained(
+                    base_model, 
+                    torch_dtype=torch_dtype, 
+                    use_safetensors=True, 
+                    variant="fp16"
+                )
+                pipeline.enable_xformers_memory_efficient_attention()
+            else:
+                pipeline = StableDiffusionPipeline.from_pretrained(base_model, torch_dtype=torch_dtype)
+            
+            # Load checkpoint weights
+            load_checkpoint_weights(pipeline, checkpoint_dir)
+            return pipeline
+    
+    # HuggingFace model
+    else:
+        if model_path == "stabilityai/stable-diffusion-xl-base-1.0":
+            model = DiffusionPipeline.from_pretrained(
+                model_path, 
+                torch_dtype=torch_dtype, 
+                use_safetensors=True, 
+                variant="fp16"
+            )
+            model.enable_xformers_memory_efficient_attention()
+            return model
+        else:
+            return StableDiffusionPipeline.from_pretrained(model_path, torch_dtype=torch_dtype)
+
+def load_checkpoint_weights(pipeline, checkpoint_dir):
+    """Load weights from checkpoint directory into pipeline"""
+    from safetensors.torch import load_file
+    
+    for safetensors_file in checkpoint_dir.glob("*.safetensors"):
+        print(f"Loading {safetensors_file}")
+        state_dict = load_file(str(safetensors_file))
+        
+        # Load into appropriate component
+        if hasattr(pipeline, 'unet'):
+            try:
+                pipeline.unet.load_state_dict(state_dict, strict=False)
+                print("✓ Loaded UNet weights")
+                break
+            except:
+                pass
+        
+        # Add more component loading logic as needed
 
 def main(opt):
     # Load prompts
@@ -103,11 +188,12 @@ def main(opt):
         metadatas = [json.loads(line) for line in fp]
 
     # Load model
-    if opt.model == "stabilityai/stable-diffusion-xl-base-1.0":
-        model = DiffusionPipeline.from_pretrained(opt.model, torch_dtype=torch.float16, use_safetensors=True, variant="fp16")
-        model.enable_xformers_memory_efficient_attention()
-    else:
-        model = StableDiffusionPipeline.from_pretrained(opt.model, torch_dtype=torch.float16)
+    model = load_model_smart(opt.model)
+    # if opt.model == "stabilityai/stable-diffusion-xl-base-1.0":
+    #     model = DiffusionPipeline.from_pretrained(opt.model, torch_dtype=torch.float16, use_safetensors=True, variant="fp16")
+    #     model.enable_xformers_memory_efficient_attention()
+    # else:
+    #     model = StableDiffusionPipeline.from_pretrained(opt.model, torch_dtype=torch.float16)
     device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
     model = model.to(device)
     model.enable_attention_slicing()

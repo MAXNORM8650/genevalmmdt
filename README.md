@@ -96,3 +96,6 @@ python evaluation/summary_scores.py "<RESULTS_FOLDER>/results.jsonl"
 ```
 
 to get the score across each task, and the overall GenEval score.
+```bash
+python evaluation/summary_scores.py  "/home/mbzuaiser/Documents/Komal/UnifiedDDPM/geneval/outputs/JSONs/E300_P100_doubtfull/results.jsonl"
+```
